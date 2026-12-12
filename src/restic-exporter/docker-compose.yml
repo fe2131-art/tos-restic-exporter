@@ -1,0 +1,214 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Restic Exporter 2.2.1 is a Prometheus
+    # exporter for a restic backup repository:
+    # every hour it runs the bundled restic
+    # client (0.19.1) against the one repository
+    # you configure and serves snapshot, size,
+    # check and lock metrics in Prometheus
+    # format at /metrics for your own Prometheus
+    # server to scrape. Packaged unmodified from
+    # the upstream author's official Docker Hub
+    # image ngosang/restic-exporter:2.2.1,
+    # version-pinned for amd64 and arm64
+    # (verified from the Docker Hub API), not
+    # latest. One container; no database. This
+    # is a monitoring exporter only: it does not
+    # create backups and it is not the restic
+    # REST Server. Licence: MIT for the exporter
+    # (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); the bundled restic
+    # client is BSD-2-Clause. The restic and
+    # Prometheus names are not used to endorse
+    # this package.
+    image: ngosang/restic-exporter:2.2.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the whole app data folder is
+    # /config inside the container. It holds
+    # repository.txt (the repository location),
+    # restic-password.txt (the repository
+    # password), backend.env (optional cloud
+    # backend credentials), the restic cache
+    # under .cache, and, if you use the default
+    # local setup, your copied repository under
+    # repository/. Privacy: deleting the app
+    # data folder deletes all of these together,
+    # so protect backups of this folder: whoever
+    # can read it can open your backup
+    # repository with the password in it.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/config
+    # Metrics page: http://<NAS>:18977/metrics
+    # (8001 inside the container; only this one
+    # port is published). Point your Prometheus
+    # scrape job at the NAS address and this
+    # port. The first collection runs before the
+    # port opens, so a large or remote
+    # repository can take a while to appear.
+    # Authentication: NONE. Upstream has no
+    # login, no basic auth and no web
+    # configuration: anyone who can reach the
+    # port can read every exported metric over
+    # plain HTTP, including backup hostnames,
+    # usernames, tags, snapshot times and sizes.
+    # Keep this port on a trusted LAN only and
+    # never expose it to the internet or forward
+    # it through your router; if Prometheus runs
+    # elsewhere, reach the NAS over a VPN or
+    # your own authenticated HTTPS reverse proxy.
+    ports:
+      - "18977:8001"
+    # No secret is written in this file. On
+    # first start the entrypoint below seeds
+    # repository.txt, restic-password.txt and
+    # backend.env into the app data folder (mode
+    # 600, never overwritten afterwards). Edit
+    # them in the TOS file manager
+    # (DockerAppData/__APP_ID__/): put your
+    # repository password in
+    # restic-password.txt, and either copy a
+    # local restic repository into the
+    # repository folder (the seeded default) or
+    # replace the location line in
+    # repository.txt with a remote repository
+    # URL such as an S3, Backblaze B2, REST
+    # server or SFTP address, putting any cloud
+    # backend keys in backend.env, then restart
+    # the app. Until a readable repository and
+    # its password are configured, the exporter
+    # still starts and answers /metrics without
+    # restic metrics (verified live), and with a
+    # configured local repository it exports
+    # check, size and per-backup metrics
+    # (verified live). HOME, the XDG cache and
+    # the restic cache directory all point into
+    # the app data folder, so nothing is written
+    # under /root and the exporter runs as the
+    # unprivileged user below. A copied local
+    # repository must be readable by uid 1000.
+    # Third-party API disclosure: with the
+    # seeded local repository nothing leaves the
+    # NAS. If you configure a remote repository,
+    # the hourly collection (snapshots, stats,
+    # check and locks) connects to that backend
+    # only, using the credentials you put in the
+    # app data folder; the repository password
+    # itself decrypts locally and is not sent as
+    # a password to cloud storage backends,
+    # although a REST server URL or SFTP login
+    # you write in repository.txt is used to log
+    # in there. Refreshing a remote repository
+    # downloads repository metadata and can incur
+    # cloud storage or egress charges. Nothing
+    # is sent to the exporter author or this
+    # package's publisher, and there is no
+    # telemetry.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - HOME=/config
+      - XDG_CACHE_HOME=/config/.cache
+      - RESTIC_CACHE_DIR=/config/.cache/restic
+      - LISTEN_PORT=8001
+      - REFRESH_INTERVAL=3600
+    # First-start seeding (see above): create
+    # repository.txt (commented instructions and
+    # the default local location),
+    # restic-password.txt (empty, for the user to
+    # fill in) and backend.env (commented
+    # placeholders, no real keys) with mode 600
+    # if they do not exist yet, never overwrite
+    # them on later starts, load any allowlisted
+    # backend credentials from backend.env, then
+    # exec the upstream exporter under its tini
+    # init. The repository password is passed by
+    # file path only, never as a plain-text
+    # environment value in this package.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        umask 077
+        mkdir -p /config/.cache/restic /config/repository
+        if [ ! -s /config/repository.txt ]; then
+          cat > /config/repository.txt <<'EOF'
+        # Restic repository location: the first non-comment line below.
+        # Edit this file in the TOS file manager
+        # (DockerAppData/__APP_ID__/repository.txt), put the repository
+        # password in restic-password.txt next to this file, then restart
+        # the app. The seeded default is a local repository copied into
+        # the repository folder next to this file (readable by uid 1000).
+        # For a remote repository, replace the line below with its URL,
+        # for example s3:s3.amazonaws.com/bucket_name,
+        # b2:bucketname:path/to/repo, rest:https://user:password@host/
+        # or sftp:user@host:/path, and put any cloud backend keys in
+        # backend.env. Keep this file private (mode 600) if the URL
+        # contains a login password.
+        /config/repository
+        EOF
+          chmod 600 /config/repository.txt
+        fi
+        if [ ! -e /config/restic-password.txt ]; then
+          : > /config/restic-password.txt
+          chmod 600 /config/restic-password.txt
+        fi
+        if [ ! -s /config/backend.env ]; then
+          cat > /config/backend.env <<'EOF'
+        # Optional cloud backend credentials, KEY=value, one per line.
+        # Remove the leading "# " and fill in only what your repository
+        # backend needs. Keep this file private (mode 600).
+        # AWS_ACCESS_KEY_ID=
+        # AWS_SECRET_ACCESS_KEY=
+        # AWS_DEFAULT_REGION=
+        # B2_ACCOUNT_ID=
+        # B2_ACCOUNT_KEY=
+        # AZURE_ACCOUNT_NAME=
+        # AZURE_ACCOUNT_KEY=
+        # GOOGLE_APPLICATION_CREDENTIALS=/config/google-credentials.json
+        EOF
+          chmod 600 /config/backend.env
+        fi
+        while IFS='=' read -r k v; do
+          case "$k" in ''|'#'*) continue ;; *[!A-Z0-9_]*) continue ;; esac
+          case "$k" in
+            AWS_*|B2_*|AZURE_*|GOOGLE_APPLICATION_CREDENTIALS)
+              export "$k=$v" ;;
+          esac
+        done < /config/backend.env
+        RESTIC_REPOSITORY=$(grep -v '^#' /config/repository.txt | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '\r')
+        export RESTIC_REPOSITORY
+        export RESTIC_PASSWORD_FILE=/config/restic-password.txt
+        exec /sbin/tini -- /usr/local/bin/python -u /app/exporter.py
+    # Runs as the unprivileged user 1000:1000
+    # from the start; no root phase and no root
+    # exemption. The exporter code and the
+    # bundled restic binary are world-readable
+    # and world-executable, the only writes are
+    # in the /config mount above (seed files,
+    # cache, SSH known-hosts under HOME), and
+    # the listening port is unprivileged, so no
+    # root operation is needed. No privileged
+    # mode, host networking, devices or docker
+    # socket are needed.
+    user: "1000:1000"
+    # Healthcheck: the image ships busybox wget
+    # (verified), so the probe fetches the
+    # exporter's own /metrics page on loopback
+    # and requires success (the same probe was
+    # run live against the running exporter).
+    # The start period is generous because the
+    # first hourly collection finishes before
+    # the port opens.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8001/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+x-app-meta:
+  web:
+    port: 18977
+    protocol: http
